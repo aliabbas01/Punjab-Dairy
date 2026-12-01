@@ -1,30 +1,42 @@
-# Punjab Dairy V10 — entry amounts, range reports, Urdu supplier bills
+# Punjab Dairy V12 — billing, payments, entries and dashboard
 
-Updated on the existing V9 source. The `pk.punjabdairy.manager` Android application ID, `punjab-dairy-data` IndexedDB database and storage version remain unchanged. **Do not uninstall the existing app**. An Android upgrade must be signed with the same certificate to preserve local data. Export and verify a JSON backup first.
+This is an offline-first Capacitor Android app source release built on the existing V11 project. **Existing local records are not bundled in this ZIP.** No existing IndexedDB keys or database schema names were changed.
 
 ## Changes
 
-- Fixed the entry edit preview to use historical rates, matching the recalculated history amount and saved record. Editing a delivery keeps existing rate snapshots.
-- The dashboard has Today / This week / This month / Quarter / Year / Custom range filters, with both from/to shown above reporting cards. All-time customer/supplier balances remain labeled all-time.
-- Bills have Customer and Supplier tabs and their own account dropdowns. Admin can choose any from/to period for a customer invoice.
-- Supplier payment receipt: no individual payment-date list, milk totals only, and dated purchase rows showing milk quantity and amount. No yogurt or buffalo separate rows. Bank and Easypaisa remain customer-only.
-- Supplier receipt PDF and PNG exports use the same renderer.
+- Customer/supplier bill names no longer include the phone number in the account box.
+- Default summary bills label the current charges `بل`, hide the previous-balance and payment-received rows (the opening/closing balance calculation still includes all recorded prior balances and payments). Only display an additional outstanding line when the admin specifies a nonzero adjustment.
+- From/to dates have a dedicated export layout row below the invoice headings. The PDF export splits long statements into multiple pages instead of fitting the whole image on a tiny single page.
+- Bills: summary (default), detailed date-by-date monthly or custom-range statement; suppliers also have a paid-receipt mode which requires at least one recorded payment in the selected range.
+- Supplier receipts show payments and remaining balance, distinguish full payment from partial payment, and never display Punjab Dairy's bank or Easypaisa collection details.
+- Customer bills retain Easypaisa 03239119837 / Ali Abbas and HBL account 13537902119103 / Ali Abbas.
+- Payment screen: independent customer and supplier tabs, From/To filters, and All Dates option to see historical payments.
+- Entries: per-product unit choice (quantity or PKR) for cow milk, buffalo milk and yogurt. Historical records without a unit retain their prior quantity/rate behavior. Bulk operations skip existing PKR-unit entries to avoid accidental overwriting; edit those individually.
+- Dashboard: date-range customer balances and supplier dues, including every account (paginated, not just top five), current-range bills/purchases/payments, and all payments deducted from balances as of the end of the selected range.
+- Numeric forms now show 0 as a placeholder rather than an initial editable value.
 
-## Build
+## Data safety and migration
 
-Unzip over the repository root and run:
+**Before installing:** Export the complete JSON backup and verify that it is saved outside the phone. Do not uninstall your previous app, clear its storage, or reset app data.
 
-```sh
+Android in-place updates need the original application ID (`pk.punjabdairy.manager`) and the same signing certificate as the installed APK. Debug builds from new GitHub runners may use different signing keys and fail to install over the existing app. Never choose 'uninstall existing app' when upgrading unless you have already confirmed a usable backup and intentionally accepted the consequences.
+
+The app still uses the `punjab-dairy-data` IndexedDB database (v1). PKR mode adds optional fields to entry objects and does not rewrite old records. JSON import remains an **override** operation, not a merge; use it only when you want to replace the current device database.
+
+## Build the Android APK
+
+Extract the ZIP into your existing repository root, preserving `.github/workflows/build-apk.yml` and the `www` folder. Then run:
+
+```bash
+git status
 git add .
-git commit -m "Punjab Dairy V10 bills and dashboard range updates"
+git commit -m "Punjab Dairy V12 billing and ledger improvements"
 git pull --rebase origin main
 git push origin main
 ```
 
-Then build from GitHub Actions. The source has been syntax-checked; it has **not** been compiled or verified on an Android phone.
+Go to **GitHub > Actions > Build Android APK** to check the run and download its artifact. This release has been JavaScript syntax checked and arithmetic-tested with dummy records; Android APK compilation and native sharing have **not** been verified in this environment.
 
+## Accounting note
 
-## Version 11 – customer address visibility
-- Bulk home delivery entry rows show each customer's saved address below the name.
-- Home Delivery history grid shows the customer's address below their name.
-- Missing addresses show “Address not set”; no database migration or data modification.
+Date-range `balance` means balance **as of the end date**: purchases or deliveries recorded up to that day minus payments through that day. The period columns show only entries and payments within the selected date range. Negative balances represent an advance/credit. “Additional outstanding” applies only to the generated invoice and does not change the ledger.
