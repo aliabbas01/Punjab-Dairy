@@ -42,3 +42,18 @@ git push origin main
 ```
 
 See `.github/workflows/build-apk.yml` for the automated GitHub APK workflow.
+
+## Version 15 – payment allocation and receipt clarity
+
+- Customer and supplier dashboard balances for a selected period now use payments **allocated to that period**, instead of incorrectly filtering only by the actual date money changed hands.
+- Example: a payment received on 2 December but marked as clearing November is counted in the November dashboard and invoice.
+- A period balance is calculated as **delivery or purchase charges in the period minus payments allocated to that period**. It is **not** the entire account's lifetime balance. All-time account balances are maintained separately.
+- Customer invoices now display **bill, received payment, and remaining due** (or **fully paid** when nothing is owed), consistently in on-screen preview, PNG and PDF.
+- Supplier invoices display the **selected period's milk purchases and payments**; the unexplained accumulated due line has been removed from on-screen preview and PNG/PDF exports.
+- Historical payment records without a selected billing period continue to use their original payment date/month as a fallback. For accurate old statements, edit those payments to set the month or settlement date range.
+- A supplier payment is applied to a filtered statement only when its full settlement date range is inside the selected range. For a long payment period crossing the filter boundary, expand the filter to include the full settlement period.
+- The business database identity and Android application ID are unchanged. Always make a verified backup and **never uninstall** the existing app when upgrading.
+
+### Verification
+
+JavaScript syntax checks and sample allocation tests passed. Native Android APK installation, device-specific invoice rendering and upgrade signature compatibility have not been verified here.
