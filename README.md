@@ -1,42 +1,44 @@
-# Punjab Dairy V12 — billing, payments, entries and dashboard
+# Punjab Dairy V13 — invoice columns and settlement accounting
 
-This is an offline-first Capacitor Android app source release built on the existing V11 project. **Existing local records are not bundled in this ZIP.** No existing IndexedDB keys or database schema names were changed.
+This is an offline-first Android Capacitor source update built from the V12 project. It intentionally **retains the application ID, IndexedDB database name (`punjab-dairy-data`) and stored record format (version 1)**. The new payment fields are optional, so older records and older JSON backups still load.
 
-## Changes
+## Fixed / added
 
-- Customer/supplier bill names no longer include the phone number in the account box.
-- Default summary bills label the current charges `بل`, hide the previous-balance and payment-received rows (the opening/closing balance calculation still includes all recorded prior balances and payments). Only display an additional outstanding line when the admin specifies a nonzero adjustment.
-- From/to dates have a dedicated export layout row below the invoice headings. The PDF export splits long statements into multiple pages instead of fitting the whole image on a tiny single page.
-- Bills: summary (default), detailed date-by-date monthly or custom-range statement; suppliers also have a paid-receipt mode which requires at least one recorded payment in the selected range.
-- Supplier receipts show payments and remaining balance, distinguish full payment from partial payment, and never display Punjab Dairy's bank or Easypaisa collection details.
-- Customer bills retain Easypaisa 03239119837 / Ali Abbas and HBL account 13537902119103 / Ali Abbas.
-- Payment screen: independent customer and supplier tabs, From/To filters, and All Dates option to see historical payments.
-- Entries: per-product unit choice (quantity or PKR) for cow milk, buffalo milk and yogurt. Historical records without a unit retain their prior quantity/rate behavior. Bulk operations skip existing PKR-unit entries to avoid accidental overwriting; edit those individually.
-- Dashboard: date-range customer balances and supplier dues, including every account (paginated, not just top five), current-range bills/purchases/payments, and all payments deducted from balances as of the end of the selected range.
-- Numeric forms now show 0 as a placeholder rather than an initial editable value.
+- **Customer PNG and PDF invoice:** shows a milk/yogurt item only if that item was purchased (quantity or PKR amount). Unused buffalo-milk or yogurt rows are suppressed.
+- **Detailed customer statement:** separate date, cow milk, buffalo milk, yogurt, total columns. If a product was sold by fixed PKR value rather than quantity, the amount is shown as PKR in the corresponding product column. Total comes from stored rates or PKR amounts, rather than incorrect inferred rates.
+- **Headers / export layout:** item and date detail headings are now explicitly drawn into the invoice canvas. PNG and PDF use the same renderer. Canvas height grows with the statement to avoid text running into the footer. PDF still splits tall images into pages; it is not a typeset vector PDF.
+- **Customer receipts:** a payment records both the actual payment date and the **billing month cleared** (`coveredMonth`, e.g. `2026-11`). Billing months are visible on the Payments grid; monthly customer summaries apply payments to the selected bill month even when paid later.
+- **Supplier payments:** a payment records its actual date and **settlement From/To dates** (`coveredFrom`, `coveredTo`). Those dates are visible in the Payments grid and are matched to the supplier statement's selected range.
+- **Supplier payment receipt:** supplier payments and outstanding balances are differentiated. Supplier receipts never include Punjab Dairy HBL/Easypaisa collection instructions.
+- **Consistent ledger balances:** net customer receivables and supplier payables use all purchases/deliveries minus all actual recorded payments. Dashboard reports include separate account advances (negative balances) so advances from one customer/supplier cannot hide what another owes.
+- **Old records:** an old payment lacking settlement fields is treated as associated with its payment-date month (customer) or payment date (supplier). No historical allocation is guessed.
 
-## Data safety and migration
+## Important accounting semantics
 
-**Before installing:** Export the complete JSON backup and verify that it is saved outside the phone. Do not uninstall your previous app, clear its storage, or reset app data.
+The account ledger is cash-date based, while *which bill/period a payment clears* is stored separately. A customer may pay a November bill in December; their overall outstanding balance is reduced immediately when the payment is recorded, and the November bill reflects that payment allocation. A supplier may be paid on Dec 8 for milk purchased Dec 1–7; a statement for Dec 1–7 can include that settlement, while a cash-as-of-Dec-7 balance would still show it unpaid. These are different views, not a duplicate payment.
 
-Android in-place updates need the original application ID (`pk.punjabdairy.manager`) and the same signing certificate as the installed APK. Debug builds from new GitHub runners may use different signing keys and fail to install over the existing app. Never choose 'uninstall existing app' when upgrading unless you have already confirmed a usable backup and intentionally accepted the consequences.
+For supplier payments, a settlement will appear in a bill if its entire settlement range is inside the chosen statement period. For customer bills, month attribution is used. For custom *partial-month* customer date ranges, month-attributed payments may represent the whole month; prefer full-month bills for monthly settlement accounting. Overlapping or split supplier payment allocations are not prorated automatically. This avoids inventing unrecorded amounts.
 
-The app still uses the `punjab-dairy-data` IndexedDB database (v1). PKR mode adds optional fields to entry objects and does not rewrite old records. JSON import remains an **override** operation, not a merge; use it only when you want to replace the current device database.
+## Safety before installing
 
-## Build the Android APK
+1. **Do not uninstall the current Punjab Dairy application.** Back up the full JSON database and verify the file is saved outside the phone before any app update.
+2. Your new APK must use the **same Android app ID and signing certificate** as your installed APK for in-place upgrades to retain data. The source code alone cannot guarantee that.
+3. Build the ZIP in the same existing GitHub repository: extract its contents into the repository root, then commit and push. GitHub Actions builds a debug APK when configured. A permanent signing key is recommended for future safe updates.
+4. Test a customer using only cow milk, a customer with yogurt paid by PKR, an old payment, a payment clearing a prior month, and a supplier weekly settlement before trusting real invoices.
 
-Extract the ZIP into your existing repository root, preserving `.github/workflows/build-apk.yml` and the `www` folder. Then run:
+## Checks
+
+- `node --check www/app.js` passed.
+- Automated isolated JavaScript tests passed for quantity-rate and PKR entry totals, monthly payment attribution, supplier settlement attribution, overall balances, conditional product lines, and invoice canvas section headings.
+- **Not tested on an Android device.** Local Chromium navigation was blocked by the testing environment, so please check exported images and PDFs on your handset.
+
+## Build
 
 ```bash
-git status
 git add .
-git commit -m "Punjab Dairy V12 billing and ledger improvements"
+git commit -m "Punjab Dairy V13 billing and payment accounting fixes"
 git pull --rebase origin main
 git push origin main
 ```
 
-Go to **GitHub > Actions > Build Android APK** to check the run and download its artifact. This release has been JavaScript syntax checked and arithmetic-tested with dummy records; Android APK compilation and native sharing have **not** been verified in this environment.
-
-## Accounting note
-
-Date-range `balance` means balance **as of the end date**: purchases or deliveries recorded up to that day minus payments through that day. The period columns show only entries and payments within the selected date range. Negative balances represent an advance/credit. “Additional outstanding” applies only to the generated invoice and does not change the ledger.
+See `.github/workflows/build-apk.yml` for the automated GitHub APK workflow.

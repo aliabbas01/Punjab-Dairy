@@ -20,6 +20,16 @@ const pageState={}; const pageSize=12;
 function paginate(key,items,headers,rowRenderer){const count=items.length,max=Math.max(1,Math.ceil(count/pageSize));pageState[key]=Math.min(max,Math.max(1,pageState[key]||1));let page=pageState[key],subset=items.slice((page-1)*pageSize,page*pageSize);return `${table(headers,subset.map(rowRenderer))}<div class="pager"><span>${count?((page-1)*pageSize+1):0}–${Math.min(page*pageSize,count)} of ${count}</span><div class="icon-actions">${iconAction('‹','Previous page','page-prev',key)}<b>${page} / ${max}</b>${iconAction('›','Next page','page-next',key)}</div></div>`}
 function setPage(key,offset){pageState[key]=Math.max(1,(pageState[key]||1)+offset);render()}
 const total=a=>a.reduce((s,x)=>s+amt(x),0), totalPayments=(kind,id)=>list('payments').filter(p=>p.partyType===kind&&p.partyId===id).reduce((s,p)=>s+n(p.amount),0);
+// Cash ledger is authoritative; settlement periods describe which bill a payment clears.
+const paymentMonth=p=>p.coveredMonth||dateOnly(p.date).slice(0,7);
+const paymentCoverage=p=>p.partyType==='customer'?[paymentMonth(p)+'-01',paymentMonth(p)+'-31']:[p.coveredFrom||dateOnly(p.date),p.coveredTo||dateOnly(p.date)];
+const paymentsForBill=(type,id,from,to)=>list('payments').filter(p=>p.partyType===type&&p.partyId===id&&(type==='customer'?paymentMonth(p)>=from.slice(0,7)&&paymentMonth(p)<=to.slice(0,7):(paymentCoverage(p)[0]>=from&&paymentCoverage(p)[1]<=to)));
+const cashBalanceAt=(type,id,to)=>total(list('entries').filter(e=>e.type===(type==='customer'?'delivery':'purchase')&&e.partyId===id&&dateOnly(e.date)<=to))-list('payments').filter(p=>p.partyType===type&&p.partyId===id&&dateOnly(p.date)<=to).reduce((a,p)=>a+n(p.amount),0);
+const itemCharge=(e,key)=>e[key+'Mode']==='pkr'?n(e[key+'Pkr']):n(e[key+'Qty'])*n(e[key+'Rate']);
+const activeBillItems=(entries,type)=>{
+ const types=type==='supplier'?['cow','buffalo']:['cow','buffalo','yogurt'];
+ return types.map(key=>{const amount=entries.reduce((a,e)=>a+itemCharge(e,key),0),quantity=entries.reduce((a,e)=>a+n(e[key+'Qty']),0),moneyOnly=entries.some(e=>e[key+'Mode']==='pkr'&&n(e[key+'Pkr'])>0);return {key,label:{cow:'گائے کا دودھ',buffalo:'بھینس کا دودھ',yogurt:'دہی'}[key],quantity,amount,moneyOnly,unit:key==='yogurt'?'کلو':'لیٹر'};}).filter(x=>x.amount>0||x.quantity>0)
+};
 const customerBalance=id=>total(list('entries').filter(e=>e.type==='delivery'&&e.partyId===id))-totalPayments('customer',id);
 const supplierBalance=id=>total(list('entries').filter(e=>e.type==='purchase'&&e.partyId===id))-totalPayments('supplier',id);
 const within=(d,a,b)=>dateOnly(d)>=a&&dateOnly(d)<=b;
@@ -72,7 +82,7 @@ function auth(){
  let saved=localStorage.getItem('pd-remember-username')||'';
  app.innerHTML=`<div class="auth"><div class="auth-card"><div class="logo"><img src="logo.png" alt="Punjab Dairy logo"></div><h1>Punjab Dairy</h1><p>Sign in to manage your dairy</p>${flash?`<div class="alert">${esc(flash)}</div>`:''}<form data-form="login">${input('phone','Username or mobile number',saved,'text','required autocomplete="username"')}${input('password','Password','','password','required minlength="6" autocomplete="current-password"')}<button class="btn primary-wide" type="submit">Sign in</button></form></div></div>`;flash=''
 }
-function customerMonthSummary(c,month){let [yy,mm]=month.split('-').map(Number);let start=`${yy}-${String(mm).padStart(2,'0')}-01`;let end=`${yy}-${String(mm).padStart(2,'0')}-${String(new Date(yy,mm,0).getDate()).padStart(2,'0')}`;let es=list('entries').filter(e=>e.type==='delivery'&&e.partyId===c?.id&&within(e.date,start,end));let ps=list('payments').filter(e=>e.partyType==='customer'&&e.partyId===c?.id&&within(e.date,start,end));return {start,end,es,ps,bill:total(es),paid:ps.reduce((a,p)=>a+n(p.amount),0)} }
+function customerMonthSummary(c,month){let [yy,mm]=month.split('-').map(Number);let start=`${yy}-${String(mm).padStart(2,'0')}-01`;let end=`${yy}-${String(mm).padStart(2,'0')}-${String(new Date(yy,mm,0).getDate()).padStart(2,'0')}`;let es=list('entries').filter(e=>e.type==='delivery'&&e.partyId===c?.id&&within(e.date,start,end));let ps=paymentsForBill('customer',c?.id,start,end);return {start,end,es,ps,bill:total(es),paid:ps.reduce((a,p)=>a+n(p.amount),0)} }
 function dashboard(){
  if(session.role==='customer'){let c=find('customers',session.customerId),m=selectedCustomerMonth,z=customerMonthSummary(c,m);return layout(`${title('Welcome, '+esc(c?.name||'Customer'),'Your milk account')}<div class="stats">${stat('This month bill',money(z.bill))}${stat('Paid this month',money(z.paid))}${stat('Total account balance',money(customerBalance(c?.id)))}${stat('Milk this month',z.es.reduce((a,e)=>a+n(e.cowQty)+n(e.buffaloQty),0).toFixed(2)+' L')}</div><div class="panel"><h3>Check previous months</h3><div class="toolrow"><label>Month <input type="month" id="customermonth" value="${m}"></label></div><div id="customermonthresult"></div></div>`),updateCustomerMonth()}
  layout(`${title('Business dashboard','Punjab Dairy • '+today(),'<div class="filters"><label>Period <select id="period">'+[['day','Today'],['week','This week'],['month','This month'],['quarter','Quarter'],['year','Year'],['custom','Custom range']].map(([k,v])=>'<option value="'+k+'" '+(dashboardPeriod===k?'selected':'')+'>'+v+'</option>').join('')+'</select></label><label>Reference date <input id="reportdate" type="date" value="'+dashboardAnchor+'"></label><label>From <input id="dashboardfrom" type="date" value="'+(dashboardPeriod==='custom'?dashboardCustomFrom:dashboardRange()[0])+'"></label><label>To <input id="dashboardto" type="date" value="'+(dashboardPeriod==='custom'?dashboardCustomTo:dashboardRange()[1])+'"></label></div>')}<div id="report"></div><div class="panel"><h3>Quick daily work</h3><div class="quick">${action('⚡ Bulk deliveries','bulk')}${action('🏠 Home delivery','quick-delivery')}${action('🚚 Purchase','quick-purchase')}${action('🏪 Shop sale','quick-shop')}${action('🧾 Remaining stock','go-remainder')}</div></div><div class="grid2"><div class="panel"><div class="section-title"><h3>Supplier dues</h3>${action('View suppliers','go-suppliers')}</div><div id="supplieroverview"></div></div><div class="panel"><div class="section-title"><h3>Customer balances</h3>${action('View customers','go-customers')}</div><div id="customeroverview"></div></div></div>`);updateReport()
@@ -82,10 +92,11 @@ function updateReport(){
  const [from,to]=dashboardRange(),el=$('#report');if(!el)return;
  if(from>to){el.innerHTML='<p class="alert">From date must be on or before To date.</p>';return}
  const s=statsForRange(from,to),cRows=list('customers').map(p=>({p,...accountForRange('customer',p.id,from,to)})),sRows=list('suppliers').map(p=>({p,...accountForRange('supplier',p.id,from,to)}));
- const receivable=cRows.reduce((a,x)=>a+x.balance,0),outstanding=sRows.reduce((a,x)=>a+x.balance,0);
- el.innerHTML=`<p class="dashboard-range-note">Showing <b>${esc(from)}</b> to <b>${esc(to)}</b> · Balances as of ${esc(to)}</p><div class="stats"><div class="stat feature-stat"><small>Total sales • Shop + Home</small><strong>${money(s.revenue)}</strong><em>Selected dates</em></div>${stat('Shop sales',money(s.shop))}${stat('Home deliveries',money(s.delivery))}${stat('Milk purchased',money(s.purchase))}${stat('Estimated net',money(s.profit))}${stat('Supplier due • as of '+to,money(outstanding))}${stat('Customer balances • as of '+to,money(receivable))}${stat('Operating expenses',money(s.expense+s.staffCost))}${(()=>{let r=list('remainders').find(x=>x.date===to);return stat('Remaining stock • '+to,r?((n(r.cowQty)+n(r.buffaloQty)).toFixed(2)+' L milk'):'Not entered',r?n(r.yogurtQty).toFixed(2)+' kg yogurt':'')})()}</div>`;
+ const receivable=cRows.reduce((a,x)=>a+Math.max(0,x.balance),0),outstanding=sRows.reduce((a,x)=>a+Math.max(0,x.balance),0);
+ const customerCredits=cRows.reduce((a,x)=>a+Math.max(0,-x.balance),0),supplierCredits=sRows.reduce((a,x)=>a+Math.max(0,-x.balance),0);
+ el.innerHTML=`<p class="dashboard-range-note">Showing <b>${esc(from)}</b> to <b>${esc(to)}</b> · Balances as of ${esc(to)}</p><div class="stats"><div class="stat feature-stat"><small>Total sales • Shop + Home</small><strong>${money(s.revenue)}</strong><em>Selected dates</em></div>${stat('Shop sales',money(s.shop))}${stat('Home deliveries',money(s.delivery))}${stat('Milk purchased',money(s.purchase))}${stat('Estimated net',money(s.profit))}${stat('Supplier due • as of '+to,money(outstanding))}${stat('Customer balances • as of '+to,money(receivable))}${stat('Customer advances',money(customerCredits))}${stat('Supplier advances',money(supplierCredits))}${stat('Operating expenses',money(s.expense+s.staffCost))}${(()=>{let r=list('remainders').find(x=>x.date===to);return stat('Remaining stock • '+to,r?((n(r.cowQty)+n(r.buffaloQty)).toFixed(2)+' L milk'):'Not entered',r?n(r.yogurtQty).toFixed(2)+' kg yogurt':'')})()}</div>`;
  el.insertAdjacentHTML('beforeend',monthlyProfitPanel());
- const content=(rows,key)=>`<p class="muted">${esc(from)} – ${esc(to)} · Closing balance includes previous periods</p>${paginate(key,rows.slice().sort((a,b)=>b.balance-a.balance),['Account','Purchases / Bills','Paid','Due'],x=>`<tr><td>${esc(x.p.name)}</td><td>${money(x.billed)}</td><td>${money(x.paid)}</td><td><b>${money(x.balance)}</b></td></tr>`)}`;
+ const content=(rows,key)=>`<p class="muted">${esc(from)} – ${esc(to)} · Closing balance includes previous periods</p>${paginate(key,rows.slice().sort((a,b)=>b.balance-a.balance),['Account','Purchases / Bills','Paid (cash)','Due / Advance'],x=>`<tr><td>${esc(x.p.name)}</td><td>${money(x.billed)}</td><td>${money(x.paid)}</td><td><b>${x.balance<0?'Advance '+money(-x.balance):money(x.balance)}</b></td></tr>`)}`;
  const o=$('#supplieroverview');if(o)o.innerHTML=content(sRows,'dash-suppliers');
  const co=$('#customeroverview');if(co)co.innerHTML=content(cRows,'dash-customers');
 }
@@ -155,13 +166,24 @@ function renderBulk(){let type=$('[data-form="bulk"] [name="type"]').value,parti
 function refreshBulkCount(){let c=$$('#bulkrows input[name="selected"]');let el=$('#bulkcount');if(el)el.textContent=`${c.filter(x=>x.checked).length} of ${c.length} selected`}
 const $$=sel=>Array.from(document.querySelectorAll(sel));
 
-function paymentForm(id){let p=id?find('payments',id):{date:today(),partyType:paymentTab,partyId:'',amount:0,note:''};editor={kind:'payment',id};layout(`${title(id?'Edit payment':'Record payment','Customer payments received or supplier payments paid')}<div class="panel"><form data-form="payment" class="formgrid">${input('date','Payment date',p.date,'date','required')}${select('partyType','Account type',[['customer','Customer (money received)'],['supplier','Supplier (money paid)']],p.partyType)}<label class="field" id="paymentparty">Account<select name="partyId"></select></label>${input('amount','Amount (Rs)',p.amount,'number','step="0.01" min="0.01" required')}${area('note','Reference / notes',p.note)}<div class="actions field full"><button class="btn" type="submit">Save payment</button>${button('Cancel','cancel')}</div></form></div>`);renderPaymentParties(p.partyId)}
+function paymentForm(id){
+ let p=id?find('payments',id):{date:today(),partyType:paymentTab,partyId:'',amount:'',note:'',coveredMonth:today().slice(0,7),coveredFrom:today(),coveredTo:today()};
+ editor={kind:'payment',id};
+ layout(`${title(id?'Edit payment':'Record payment','Select which bill/month this payment settles')}<div class="panel"><form data-form="payment" class="formgrid">${input('date','Actual payment date',p.date,'date','required')}${select('partyType','Account type',[['customer','Customer — received'],['supplier','Supplier — paid']],p.partyType)}<label class="field" id="paymentparty">Account<select name="partyId"></select></label>${input('amount','Amount (PKR)',p.amount||'','number','step="0.01" min="0.01" placeholder="0" required')}<div class="field full" id="paymentcoverage"></div>${area('note','Reference / notes',p.note)}<div class="actions field full"><button class="btn" type="submit">Save payment</button>${button('Cancel','cancel')}</div></form></div>`);
+ renderPaymentParties(p.partyId); renderPaymentCoverage(p);
+}
+function renderPaymentCoverage(existing=null){
+ const el=$('#paymentcoverage'),f=$('[data-form="payment"]');if(!el||!f)return;
+ const type=f.elements.partyType.value,when=dateOnly(f.elements.date.value)||today();
+ if(type==='customer')el.innerHTML=`<label class="field">Bill month being paid<input name="coveredMonth" type="month" required value="${esc(existing?.coveredMonth||when.slice(0,7))}"></label><p class="note">Payment will appear against this customer bill month, even if received later.</p>`;
+ else el.innerHTML=`<div class="formgrid"><label class="field">Settlement From<input type="date" name="coveredFrom" required value="${esc(existing?.coveredFrom||when)}"></label><label class="field">Settlement To<input type="date" name="coveredTo" required value="${esc(existing?.coveredTo||when)}"></label></div><p class="note">Choose the purchase period covered by this supplier payment (for example 1–7 December).</p>`;
+}
 function renderPaymentParties(id=''){let type=$('[name="partyType"]').value,ps=list(type==='customer'?'customers':'suppliers');$('#paymentparty').innerHTML=`Account<select name="partyId" required><option value="">Choose account</option>${ps.map(p=>`<option value="${p.id}" ${id===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select>`}
 let paymentTab='customer';
 function paymentsPage(){
  const received=paymentTab==='customer';
  const rows=list('payments').filter(p=>p.partyType===paymentTab&&(!paymentFrom||dateOnly(p.date)>=paymentFrom)&&(!paymentTo||dateOnly(p.date)<=paymentTo)).slice().sort((a,b)=>dateOnly(b.date).localeCompare(dateOnly(a.date)));
- layout(`${title('Payments','Customer receipts and supplier payouts',action('+ Record payment','add-payment'))}<div class="payment-tabs"><button type="button" class="payment-tab ${received?'active':''}" data-action="payment-tab" data-id="customer">↓ Customer received</button><button type="button" class="payment-tab ${received?'':'active'}" data-action="payment-tab" data-id="supplier">↑ Supplier paid</button></div><div class="panel"><div class="toolrow"><label>From <input id="paymentfrom" type="date" value="${esc(paymentFrom)}"></label><label>To <input id="paymentto" type="date" value="${esc(paymentTo)}"></label>${action('All dates','clear-payment-filter')}</div><div class="section-title"><h3>${received?'Customer receipts':'Supplier payouts'}</h3><strong>${money(rows.reduce((a,p)=>a+n(p.amount),0))}</strong></div>${paginate('payments-'+paymentTab,rows,['Date',received?'Customer':'Supplier','Amount (PKR)','Notes','Actions'],p=>`<tr><td>${esc(dateOnly(p.date))}</td><td>${esc(find(received?'customers':'suppliers',p.partyId)?.name||'Deleted account')}</td><td>${money(p.amount)}</td><td>${esc(p.note)}</td><td>${editActions('payment',p.id)}</td></tr>`)}</div>`);
+ layout(`${title('Payments','Customer receipts and supplier payouts',action('+ Record payment','add-payment'))}<div class="payment-tabs"><button type="button" class="payment-tab ${received?'active':''}" data-action="payment-tab" data-id="customer">↓ Customer received</button><button type="button" class="payment-tab ${received?'':'active'}" data-action="payment-tab" data-id="supplier">↑ Supplier paid</button></div><div class="panel"><div class="toolrow"><label>From <input id="paymentfrom" type="date" value="${esc(paymentFrom)}"></label><label>To <input id="paymentto" type="date" value="${esc(paymentTo)}"></label>${action('All dates','clear-payment-filter')}</div><div class="section-title"><h3>${received?'Customer receipts':'Supplier payouts'}</h3><strong>${money(rows.reduce((a,p)=>a+n(p.amount),0))}</strong></div>${paginate('payments-'+paymentTab,rows,['Date',received?'Customer':'Supplier',received?'Bill month':'Settlement period','Amount (PKR)','Notes','Actions'],p=>`<tr><td>${esc(dateOnly(p.date))}</td><td>${esc(find(received?'customers':'suppliers',p.partyId)?.name||'Deleted account')}</td><td>${received?esc(paymentMonth(p)):esc(paymentCoverage(p).join(' → '))}</td><td>${money(p.amount)}</td><td>${esc(p.note)}</td><td>${editActions('payment',p.id)}</td></tr>`)}</div>`);
 }
 
 let supplierRange=[dates('month')[0],today()];function supplierPeriod(){let from=$('#supplierfrom')?.value||supplierRange[0],to=$('#supplierto')?.value||supplierRange[1];supplierRange=[from,to];let rs=list('suppliers').map(p=>{let e=purchases().filter(x=>x.partyId===p.id&&within(x.date,from,to)),paid=list('payments').filter(x=>x.partyType==='supplier'&&x.partyId===p.id&&within(x.date,from,to)).reduce((a,x)=>a+n(x.amount),0);return {p,qty:e.reduce((a,x)=>a+n(x.cowQty)+n(x.buffaloQty),0),purchased:total(e),paid,owed:supplierBalance(p.id)}});let el=$('#supplierperiod');if(!el)return;el.innerHTML=`<div class="stats mini-stats">${stat('Purchased (period)',money(rs.reduce((a,x)=>a+x.purchased,0)))}${stat('Paid (period)',money(rs.reduce((a,x)=>a+x.paid,0)))}${stat('Total outstanding • all time',money(rs.reduce((a,x)=>a+x.owed,0)))}</div>${paginate('supplier-overview',rs,['Supplier','Milk L in period','Purchased','Paid','Outstanding total','Payment cycle'],x=>`<tr><td>${esc(x.p.name)}</td><td>${x.qty.toFixed(2)}</td><td>${money(x.purchased)}</td><td>${money(x.paid)}</td><td><b>${money(x.owed)}</b></td><td>${n(x.p.paymentCycle)?'Every '+n(x.p.paymentCycle)+' days':'Flexible'}</td></tr>`) }`}
@@ -177,12 +199,12 @@ function invoicesPage(){activeInvoice=null; if(session.role!=='admin'){let c=fin
  layout(`${title('Bills & statements','Select account and period to view a full bill')}<div class="payment-tabs" role="tablist" aria-label="Bill type"><button type="button" class="payment-tab ${type==='customer'?'active':''}" data-action="invoice-tab" data-id="customer">Customer Bills</button><button type="button" class="payment-tab ${type==='supplier'?'active':''}" data-action="invoice-tab" data-id="supplier">Supplier Receipts</button></div><div class="panel"><div class="formgrid">${select('invoiceParty',type==='customer'?'Customer':'Supplier',parties.map(p=>[type+':'+p.id,p.name]),parties[0]?type+':'+parties[0].id:'')}${input('invoiceFrom','From date',dates('month')[0],'date')}${input('invoiceTo','To date',today(),'date')}${type==='customer'?input('invoiceAdjustment','Additional unrecorded outstanding (PKR)',0,'number','step="0.01" min="0"')+'<p class="note full">Invoice-only adjustment. Do not enter amounts already in the ledger.</p>':''}<label class="field">View<select id="invoiceMode"><option value="bill">Generate Bill (summary)</option><option value="details">Detailed monthly/date statement</option>${type==='supplier'?'<option value="receipt">Supplier paid receipt</option>':''}</select></label><div class="field"><label> </label>${button('Generate Bill','generate-invoice')}</div></div><div id="invoicearea"></div></div>`);
 }
 function invoicePanel(type,id){let d=dates('month');layout(`${title('My invoices','Monthly and previous statements')}<div class="panel"><div class="toolrow">${input('invoiceFrom','From',d[0],'date')}${input('invoiceTo','To',today(),'date')}${button('Generate Bill','generate-invoice')}</div><input type="hidden" id="invoiceParty" value="${type}:${esc(id)}"><div id="invoicearea"></div></div>`);generateInvoice()}
-function generateInvoice(){let val=($('#invoiceParty')||$('[name="invoiceParty"]'))?.value||'', [type,id]=val.split(':'),from=($('#invoiceFrom')||$('[name="invoiceFrom"]'))?.value,to=($('#invoiceTo')||$('[name="invoiceTo"]'))?.value;if(!id||!from||!to)return alert('Select an account and dates');if(from>to)return alert('From date must be before To date');if(session.role!=='admin'&&(type!=='customer'||id!==session.customerId))return alert('Access denied');let p=find(type==='customer'?'customers':'suppliers',id);if(!p)return alert('Account not found');let mode=$('#invoiceMode')?.value||'bill';let entries=list('entries').filter(e=>e.partyId===id&&e.type===(type==='customer'?'delivery':'purchase')&&within(e.date,from,to)).sort((a,b)=>a.date.localeCompare(b.date));let payments=list('payments').filter(x=>x.partyId===id&&x.partyType===type&&within(x.date,from,to));let before=total(list('entries').filter(e=>e.partyId===id&&e.type===(type==='customer'?'delivery':'purchase')&&dateOnly(e.date)<from))-list('payments').filter(x=>x.partyId===id&&x.partyType===type&&dateOnly(x.date)<from).reduce((s,x)=>s+n(x.amount),0),bill=total(entries),paid=payments.reduce((s,x)=>s+n(x.amount),0),adjustment=session.role==='admin'?Math.max(0,n($('#invoiceAdjustment')?.value)):0,balance=before+bill-paid+adjustment;if(type==='supplier'&&mode==='receipt'&&paid<=0)return alert('No supplier payment recorded for this date range. Record a payment first.');let cow=entries.reduce((s,e)=>s+n(e.cowQty),0),buffalo=entries.reduce((s,e)=>s+n(e.buffaloQty),0),yogurt=entries.reduce((s,e)=>s+n(e.yogurtQty),0);let product=(label,quantity,unit,rate,totalAmount)=>`<tr><td>${esc(label)}</td><td>${quantity.toFixed(2)} ${unit}</td><td>${rate}</td><td>${money(totalAmount)}</td></tr>`;let productRows=type==='supplier'?product('دودھ',cow+buffalo,'لیٹر',cow+buffalo?money(bill/(cow+buffalo)):'—',bill):[['گائے کا دودھ',cow,'لیٹر','cowRate','cowQty'],['بھینس کا دودھ',buffalo,'لیٹر','buffaloRate','buffaloQty'],['دہی',yogurt,'کلو','yogurtRate','yogurtQty']].map(([label,q,u,r,k])=>product(label,q,u,entries.length&&entries.every(e=>n(e[k])===0||n(e[r])===n(entries.find(x=>n(x[k])>0)?.[r]))?money(entries.find(e=>n(e[k])>0)?.[r]||0):'مختلف',entries.reduce((s,e)=>s+(e[k.slice(0,-3)+'Mode']==='pkr'?n(e[k.slice(0,-3)+'Pkr']):n(e[k])*n(e[r])),0))).join('');
+function generateInvoice(){let val=($('#invoiceParty')||$('[name="invoiceParty"]'))?.value||'', [type,id]=val.split(':'),from=($('#invoiceFrom')||$('[name="invoiceFrom"]'))?.value,to=($('#invoiceTo')||$('[name="invoiceTo"]'))?.value;if(!id||!from||!to)return alert('Select an account and dates');if(from>to)return alert('From date must be before To date');if(session.role!=='admin'&&(type!=='customer'||id!==session.customerId))return alert('Access denied');let p=find(type==='customer'?'customers':'suppliers',id);if(!p)return alert('Account not found');let mode=$('#invoiceMode')?.value||'bill';let entries=list('entries').filter(e=>e.partyId===id&&e.type===(type==='customer'?'delivery':'purchase')&&within(e.date,from,to)).sort((a,b)=>a.date.localeCompare(b.date));let payments=paymentsForBill(type,id,from,to);let before=total(list('entries').filter(e=>e.partyId===id&&e.type===(type==='customer'?'delivery':'purchase')&&dateOnly(e.date)<from))-list('payments').filter(x=>x.partyId===id&&x.partyType===type&&dateOnly(x.date)<from&&!payments.includes(x)).reduce((s,x)=>s+n(x.amount),0),bill=total(entries),paid=payments.reduce((s,x)=>s+n(x.amount),0),adjustment=session.role==='admin'?Math.max(0,n($('#invoiceAdjustment')?.value)):0,balance=before+bill-paid+adjustment;if(type==='supplier'&&mode==='receipt'&&paid<=0)return alert('No supplier payment recorded for this date range. Record a payment first.');let cow=entries.reduce((s,e)=>s+n(e.cowQty),0),buffalo=entries.reduce((s,e)=>s+n(e.buffaloQty),0),yogurt=entries.reduce((s,e)=>s+n(e.yogurtQty),0);let product=(label,quantity,unit,rate,totalAmount)=>`<tr><td>${esc(label)}</td><td>${quantity.toFixed(2)} ${unit}</td><td>${rate}</td><td>${money(totalAmount)}</td></tr>`;let productRows=type==='supplier'?product('دودھ',cow+buffalo,'لیٹر',cow+buffalo?money(bill/(cow+buffalo)):'—',bill):activeBillItems(entries,type).map(item=>product(item.label,item.quantity,item.unit,item.moneyOnly?'مختلف / PKR':item.quantity?money(item.amount/item.quantity):'—',item.amount)).join('');
  let invoiceHead=type==='customer'?'کسٹمر بل':'سپلائر ادائیگی رسید';
  let paymentBox=type==='customer'?`<section class="invoice-payment-box"><h3>Payment details • ادائیگی کی تفصیلات</h3><div><b>Easypaisa</b><span>03239119837 · Ali Abbas</span></div><div><b>HBL Bank</b><span>13537902119103 · Ali Abbas</span></div></section>`:'';
  let supplierStamp=type==='supplier'&&paid>0?`<div class="invoice-stamp">${balance<=0?'مکمل ادا شدہ / PAID':'جزوی ادائیگی / PART PAID'}</div>`:'';
  let supplierDailyRows=type==='supplier'?`<div class="invoice-table-wrap"><h3 lang="ur" dir="rtl">روزانہ دودھ کی خریداری</h3><table class="invoice-products" dir="rtl"><thead><tr><th>تاریخ</th><th>دودھ (لیٹر)</th><th>فی لیٹر (اوسط)</th><th>کل رقم</th></tr></thead><tbody>${entries.map(e=>{let q=n(e.cowQty)+n(e.buffaloQty);return `<tr><td>${esc(dateOnly(e.date))}</td><td>${q.toFixed(2)}</td><td>${q?money(amt(e)/q):'—'}</td><td>${money(amt(e))}</td></tr>`}).join('')||'<tr><td colspan="4">کوئی خریداری نہیں</td></tr>'}</tbody></table></div>`:'';
- let invoice=`<article class="urdu-invoice ${type==='customer'?'compact-customer':''}" id="printinvoice">${supplierStamp}<header class="invoice-head"><img src="${invoiceLogo}" alt="Punjab Dairy"><div><h2 lang="ur" dir="rtl">پنجاب ڈیری</h2><b>PUNJAB DAIRY • FRESH & PURE</b><p lang="ur" dir="rtl">خالص دودھ، صحت مند زندگی</p></div></header><div class="invoice-greeting" lang="ur" dir="rtl">${type==='customer'?'السلام علیکم! ہمارے بل کی تفصیلات ملاحظہ فرمائیں۔':'السلام علیکم! یہ سپلائر ادائیگی رسید / اسٹیٹمنٹ ہے۔'}</div><div class="invoice-party"><div><small lang="ur">${type==='customer'?'کسٹمر کا نام':'سپلائر کا نام'}</small><strong>${esc(p.name)}</strong><span>${esc(p.address||'')}</span></div><div dir="rtl"><small>بل کی تفصیلات</small><strong>${esc(from)} تا ${esc(to)}</strong><span>${invoiceHead}</span></div></div><div class="invoice-table-wrap"><table class="invoice-products" dir="rtl"><thead><tr><th>تفصیل</th><th>مقدار</th><th>فی لیٹر / کلو</th><th>کل رقم</th></tr></thead><tbody>${productRows}</tbody></table></div>${mode!=='bill'?supplierDailyRows:''}${mode==='details'&&type==='customer'?`<div class="invoice-table-wrap"><h3>تفصیلی روزانہ ریکارڈ</h3><table class="invoice-products" dir="rtl"><thead><tr><th>تاریخ</th><th>دودھ (لیٹر)</th><th>دہی</th><th>رقم</th></tr></thead><tbody>${entries.map(e=>`<tr><td>${esc(dateOnly(e.date))}</td><td>${(n(e.cowQty)+n(e.buffaloQty)).toFixed(2)}</td><td>${e.yogurtMode==='pkr'?money(e.yogurtPkr):n(e.yogurtQty).toFixed(2)+' kg'}</td><td>${money(amt(e))}</td></tr>`).join('')}</tbody></table><h3>ادائیگیوں کی تفصیل</h3><table class="invoice-products"><tbody>${payments.map(x=>`<tr><td>${esc(dateOnly(x.date))}</td><td>${money(x.amount)}</td></tr>`).join('')||'<tr><td colspan="2">No payments in this period</td></tr>'}</tbody></table></div>`:''}<div class="invoice-summary" dir="rtl">${adjustment?`<div><span>پچھلا بقایا</span><b>${money(before)}</b></div>`:''}${adjustment?`<div><span>اضافی سابقہ بقایا</span><b>${money(adjustment)}</b></div>`:''}<div><span>بل</span><b>${money(bill)}</b></div><div class="invoice-due"><span>${type==='customer'?'کل واجب الادا رقم':'بقیہ قابلِ ادائیگی'}</span><strong>${money(balance)}</strong></div></div>${type==='supplier'&&mode!=='bill'?`<div class="invoice-summary" dir="rtl"><div><span>ادا شدہ رقم</span><b>${money(paid)}</b></div>${mode==='receipt'?payments.map(x=>`<div><span>${esc(dateOnly(x.date))}</span><b>${money(x.amount)}</b></div>`).join(''):''}</div>`:''}${paymentBox}<div class="invoice-footer" lang="ur" dir="rtl">شکریہ! پنجاب ڈیری • Fresh & Pure</div><p class="invoice-small">Generated ${esc(today())} • ${type==='customer'?'Customer invoice':'Supplier payment receipt'} • Amounts in PKR.</p></article>`;
+ let invoice=`<article class="urdu-invoice ${type==='customer'?'compact-customer':''}" id="printinvoice">${supplierStamp}<header class="invoice-head"><img src="${invoiceLogo}" alt="Punjab Dairy"><div><h2 lang="ur" dir="rtl">پنجاب ڈیری</h2><b>PUNJAB DAIRY • FRESH & PURE</b><p lang="ur" dir="rtl">خالص دودھ، صحت مند زندگی</p></div></header><div class="invoice-greeting" lang="ur" dir="rtl">${type==='customer'?'السلام علیکم! ہمارے بل کی تفصیلات ملاحظہ فرمائیں۔':'السلام علیکم! یہ سپلائر ادائیگی رسید / اسٹیٹمنٹ ہے۔'}</div><div class="invoice-party"><div><small lang="ur">${type==='customer'?'کسٹمر کا نام':'سپلائر کا نام'}</small><strong>${esc(p.name)}</strong><span>${esc(p.address||'')}</span></div><div dir="rtl"><small>بل کی تفصیلات</small><strong>${esc(from)} تا ${esc(to)}</strong><span>${invoiceHead}</span></div></div><div class="invoice-table-wrap"><table class="invoice-products" dir="rtl"><thead><tr><th>تفصیل</th><th>مقدار</th><th>فی لیٹر / کلو</th><th>کل رقم</th></tr></thead><tbody>${productRows}</tbody></table></div>${mode!=='bill'?supplierDailyRows:''}${mode==='details'&&type==='customer'?`<div class="invoice-table-wrap"><h3>تفصیلی روزانہ ریکارڈ</h3><table class="invoice-products" dir="rtl"><thead><tr><th>تاریخ</th><th>گائے (لیٹر/روپے)</th><th>بھینس (لیٹر/روپے)</th><th>دہی (کلو/روپے)</th><th>کل رقم</th></tr></thead><tbody>${entries.map(e=>`<tr><td>${esc(dateOnly(e.date))}</td><td>${e.cowMode==='pkr'?money(e.cowPkr):n(e.cowQty).toFixed(2)+' L'}</td><td>${e.buffaloMode==='pkr'?money(e.buffaloPkr):n(e.buffaloQty).toFixed(2)+' L'}</td><td>${e.yogurtMode==='pkr'?money(e.yogurtPkr):n(e.yogurtQty).toFixed(2)+' kg'}</td><td>${money(amt(e))}</td></tr>`).join('')}</tbody></table><h3>ادائیگیوں کی تفصیل</h3><table class="invoice-products"><tbody>${payments.map(x=>`<tr><td>${esc(dateOnly(x.date))} · ${esc(paymentMonth(x))}</td><td>${money(x.amount)}</td></tr>`).join('')||'<tr><td colspan="2">No payments in this period</td></tr>'}</tbody></table></div>`:''}<div class="invoice-summary" dir="rtl">${adjustment?`<div><span>پچھلا بقایا</span><b>${money(before)}</b></div>`:''}${adjustment?`<div><span>اضافی سابقہ بقایا</span><b>${money(adjustment)}</b></div>`:''}<div><span>بل</span><b>${money(bill)}</b></div><div class="invoice-due"><span>${type==='customer'?'کل واجب الادا رقم':'بقیہ قابلِ ادائیگی'}</span><strong>${money(balance)}</strong></div></div>${type==='supplier'&&mode!=='bill'?`<div class="invoice-summary" dir="rtl"><div><span>ادا شدہ رقم</span><b>${money(paid)}</b></div>${mode==='receipt'?payments.map(x=>`<div><span>${esc(dateOnly(x.date))}</span><b>${money(x.amount)}</b></div>`).join(''):''}</div>`:''}${paymentBox}<div class="invoice-footer" lang="ur" dir="rtl">شکریہ! پنجاب ڈیری • Fresh & Pure</div><p class="invoice-small">Generated ${esc(today())} • ${type==='customer'?'Customer invoice':'Supplier payment receipt'} • Amounts in PKR.</p></article>`;
  $('#invoicearea').innerHTML=invoice+`<div class="actions no-print" style="margin-top:14px">${button('Download / share PNG','share-invoice')}${button('Download / share PDF','print-invoice')}${button('Export statement CSV','invoice-csv')}</div>`;activeInvoice={type,id,mode,from,to,entries,payments,balance,bill,paid,before,adjustment,customer:p,html:invoice}}
 
 function profile(){let c=find('customers',session.customerId);layout(`${title('My profile')}<div class="panel"><h3>${esc(c?.name)}</h3><p>Phone: ${esc(c?.phone)}<br>Address: ${esc(c?.address)}<br>Registered: ${esc(c?.registered)}<br>Cow rate: ${money(c?.cowRate)} / L<br>Buffalo rate: ${money(c?.buffaloRate)} / L<br>Yogurt rate: ${money(c?.yogurtRate)} / kg</p><p class="muted">To update your personal details or reset your password, contact Punjab Dairy admin.</p></div>`)}
@@ -205,7 +227,16 @@ if(type==='entry'){let e=editor.id?find('entries',editor.id):{id:uid()};if(!e)th
 
 if(type==='bulk'){let date=v.date,tt=v.type,parties=tt==='delivery'?'customers':'suppliers',count=0;for(let tr of $$('#bulkrows .bulk-row[data-party]')){if(!tr.querySelector('[name="selected"]').checked)continue;let p=find(parties,tr.dataset.party);if(!p)continue;let cowQty=n(tr.querySelector('[name="cowQty"]').value),buffaloQty=n(tr.querySelector('[name="buffaloQty"]').value),yogurtQty=tt==='delivery'?n(tr.querySelector('[name="yogurtQty"]').value):0;if([cowQty,buffaloQty,yogurtQty].some(x=>x<0))throw Error('Negative quantities are not allowed');let e=list('entries').find(x=>x.type===tt&&x.partyId===p.id&&x.date===date);if(e&&['cow','buffalo','yogurt'].some(k=>e[k+'Mode']==='pkr'))continue;if(cowQty+buffaloQty+yogurtQty===0){if(e)data.entries=data.entries.filter(x=>x.id!==e.id);continue}let values={date,type:tt,partyId:p.id,cowQty,buffaloQty,yogurtQty,cowRate:n(p.cowRate),buffaloRate:n(p.buffaloRate),yogurtRate:tt==='delivery'?n(p.yogurtRate):0,cowMode:'qty',cowPkr:0,buffaloMode:'qty',buffaloPkr:0,yogurtMode:'kg',yogurtPkr:0,note:'Bulk entry'};if(e){const oldRates={cowRate:e.cowRate,buffaloRate:e.buffaloRate,yogurtRate:e.yogurtRate};Object.assign(e,values,oldRates)}else data.entries.push({id:uid(),...values});count++}await saveDB();view='entries';flash=`${count} customer/supplier entries saved`;return render()}
 
-if(type==='payment'){if(!v.partyId)throw Error('Select an account');let p=editor.id?find('payments',editor.id):{id:uid()};Object.assign(p,v,{amount:n(v.amount)});if(p.amount<=0)throw Error('Enter a positive amount');if(!editor.id)data.payments.push(p);await saveDB();view='payments';flash='Payment recorded';return render()}
+if(type==='payment'){
+ if(!v.partyId)throw Error('Select an account');if(!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(v.date))throw Error('Choose a valid payment date');
+ const amount=Number(v.amount);if(!Number.isFinite(amount)||amount<=0)throw Error('Enter a positive payment amount');
+ if(!find(v.partyType==='customer'?'customers':'suppliers',v.partyId))throw Error('Account not found');
+ if(v.partyType==='customer'&&!/^[0-9]{4}-[0-9]{2}$/.test(v.coveredMonth||''))throw Error('Select the customer billing month');
+ if(v.partyType==='supplier'&&(!v.coveredFrom||!v.coveredTo||v.coveredFrom>v.coveredTo))throw Error('Enter a valid supplier settlement period');
+ let p=editor.id?find('payments',editor.id):{id:uid()};if(!p)throw Error('Payment not found');
+ Object.assign(p,{date:v.date,partyType:v.partyType,partyId:v.partyId,amount,note:v.note||'',coveredMonth:v.partyType==='customer'?v.coveredMonth:null,coveredFrom:v.partyType==='supplier'?v.coveredFrom:null,coveredTo:v.partyType==='supplier'?v.coveredTo:null});
+ if(!editor.id)data.payments.push(p);await saveDB();view='payments';flash='Payment recorded for its bill period';return render()}
+
 if(type==='remainder'){
  if(session?.role!=='admin')throw Error('Admins only');
  if(!/^\d{4}-\d{2}-\d{2}$/.test(v.date))throw Error('Select a valid date');
@@ -218,83 +249,120 @@ if(type==='remainder'){
 }
 if(type==='feedback'){if(!v.message.trim())throw Error('Write a message');data.feedback.push({id:uid(),customerId:session.customerId,message:v.message.trim(),date:today()});await saveDB();flash='Feedback saved on this device';return render()}
 }catch(e){alert(e.message||String(e))}}
-function change(e){if(e.target.matches('#profitmonth')){selectedProfitMonth=e.target.value||today().slice(0,7);return updateReport()}if(e.target.matches('#period,#reportdate,#dashboardfrom,#dashboardto')){let id=e.target.id;if(id==='period'){dashboardPeriod=e.target.value; if(dashboardPeriod==='custom'){dashboardCustomFrom=$('#dashboardfrom')?.value||today();dashboardCustomTo=$('#dashboardto')?.value||today();}}if(id==='reportdate')dashboardAnchor=e.target.value||today();if(id==='dashboardfrom'||id==='dashboardto'){dashboardCustomFrom=$('#dashboardfrom')?.value||today();dashboardCustomTo=$('#dashboardto')?.value||today();dashboardPeriod='custom';}return dashboard();}if(e.target.matches('#paymentfrom,#paymentto')){paymentFrom=$('#paymentfrom')?.value||'';paymentTo=$('#paymentto')?.value||'';pageState['payments-'+paymentTab]=1;return paymentsPage()}if(e.target.matches('#customermonth'))return updateCustomerMonth();if(e.target.matches('#supplierfrom,#supplierto')){pageState['supplier-overview']=1;return supplierPeriod()}if(e.target.matches('#entryfilter')){pageState['entry-'+entryTab]=1;return renderEntryTables()}if(e.target.matches('[data-form="remainder"] [name="date"]')){let f=e.target.form,r=list('remainders').find(x=>x.date===f.elements.date.value);for(let k of ['cowQty','buffaloQty','yogurtQty'])f.elements[k].value=n(r?.[k]);f.elements.note.value=r?.note||'';return}if(e.target.matches('#bulkselectall')){$$('#bulkrows input[name="selected"]').forEach(x=>x.checked=e.target.checked);return refreshBulkCount()}if(e.target.matches('#bulkrows input[name="selected"]'))return refreshBulkCount();if(e.target.matches('[data-form="bulk"] [name="type"],[data-form="bulk"] [name="date"]'))return renderBulk();if(e.target.matches('[data-form="payment"] [name="partyType"]'))return renderPaymentParties();if(e.target.matches('[data-form="entry"] [name="partyId"],[data-form="entry"] [name="date"]'))return fillCustomerQuantities();if(e.target.matches('[data-form="entry"] [name$="Mode"]')){let f=e.target.form,k=e.target.name.slice(0,-4);if(f.elements[k+'Qty']&&f.elements[k+'Pkr']){if(e.target.value==='pkr')f.elements[k+'Qty'].value='';else f.elements[k+'Pkr'].value='';}}if(e.target.closest('[data-form="entry"]'))return updateEntryTotal()}
+function change(e){if(e.target.matches('#profitmonth')){selectedProfitMonth=e.target.value||today().slice(0,7);return updateReport()}if(e.target.matches('#period,#reportdate,#dashboardfrom,#dashboardto')){let id=e.target.id;if(id==='period'){dashboardPeriod=e.target.value; if(dashboardPeriod==='custom'){dashboardCustomFrom=$('#dashboardfrom')?.value||today();dashboardCustomTo=$('#dashboardto')?.value||today();}}if(id==='reportdate')dashboardAnchor=e.target.value||today();if(id==='dashboardfrom'||id==='dashboardto'){dashboardCustomFrom=$('#dashboardfrom')?.value||today();dashboardCustomTo=$('#dashboardto')?.value||today();dashboardPeriod='custom';}return dashboard();}if(e.target.matches('#paymentfrom,#paymentto')){paymentFrom=$('#paymentfrom')?.value||'';paymentTo=$('#paymentto')?.value||'';pageState['payments-'+paymentTab]=1;return paymentsPage()}if(e.target.matches('#customermonth'))return updateCustomerMonth();if(e.target.matches('#supplierfrom,#supplierto')){pageState['supplier-overview']=1;return supplierPeriod()}if(e.target.matches('#entryfilter')){pageState['entry-'+entryTab]=1;return renderEntryTables()}if(e.target.matches('[data-form="remainder"] [name="date"]')){let f=e.target.form,r=list('remainders').find(x=>x.date===f.elements.date.value);for(let k of ['cowQty','buffaloQty','yogurtQty'])f.elements[k].value=n(r?.[k]);f.elements.note.value=r?.note||'';return}if(e.target.matches('#bulkselectall')){$$('#bulkrows input[name="selected"]').forEach(x=>x.checked=e.target.checked);return refreshBulkCount()}if(e.target.matches('#bulkrows input[name="selected"]'))return refreshBulkCount();if(e.target.matches('[data-form="bulk"] [name="type"],[data-form="bulk"] [name="date"]'))return renderBulk();if(e.target.matches('[data-form="payment"] [name="partyType"]')){renderPaymentParties();return renderPaymentCoverage()}if(e.target.matches('[data-form="entry"] [name="partyId"],[data-form="entry"] [name="date"]'))return fillCustomerQuantities();if(e.target.matches('[data-form="entry"] [name$="Mode"]')){let f=e.target.form,k=e.target.name.slice(0,-4);if(f.elements[k+'Qty']&&f.elements[k+'Pkr']){if(e.target.value==='pkr')f.elements[k+'Qty'].value='';else f.elements[k+'Pkr'].value='';}}if(e.target.closest('[data-form="entry"]'))return updateEntryTotal()}
 
 
 // Offline invoice output: render directly to a canvas, without CDN or printing dependencies.
+// The same canvas is used for PNG and the PDF exporter, ensuring matching columns.
 async function invoiceCanvas(info){
- const supplier=info.type==='supplier', detailed=info.mode==='details', receipt=info.mode==='receipt';
- const products=supplier?[
-  {label:'دودھ',quantity:(info.entries||[]).reduce((a,e)=>a+n(e.cowQty)+n(e.buffaloQty),0),amount:total(info.entries||[]),unit:'لیٹر'}
- ]:[
-  {label:'گائے کا دودھ',quantity:(info.entries||[]).reduce((a,e)=>a+n(e.cowQty),0),amount:(info.entries||[]).reduce((a,e)=>a+(e.cowMode==='pkr'?n(e.cowPkr):n(e.cowQty)*n(e.cowRate)),0),unit:'لیٹر'},
-  {label:'بھینس کا دودھ',quantity:(info.entries||[]).reduce((a,e)=>a+n(e.buffaloQty),0),amount:(info.entries||[]).reduce((a,e)=>a+(e.buffaloMode==='pkr'?n(e.buffaloPkr):n(e.buffaloQty)*n(e.buffaloRate)),0),unit:'لیٹر'},
-  {label:'دہی',quantity:(info.entries||[]).reduce((a,e)=>a+n(e.yogurtQty),0),amount:(info.entries||[]).reduce((a,e)=>e.yogurtMode==='pkr'?a+n(e.yogurtPkr):a+n(e.yogurtQty)*n(e.yogurtRate),0),unit:'کلو'}
- ];
- const detailRows=(detailed||receipt)?(supplier?(info.entries||[]).map(e=>({date:dateOnly(e.date),description:'دودھ',qty:(n(e.cowQty)+n(e.buffaloQty)).toFixed(2)+' L',amount:amt(e)})):(info.entries||[]).map(e=>({date:dateOnly(e.date),description:'دودھ / دہی',qty:(n(e.cowQty)+n(e.buffaloQty)).toFixed(2)+' L',amount:amt(e)}))):[];
- const payRows=(receipt||detailed)&&(supplier)?(info.payments||[]).map(p=>({date:dateOnly(p.date),amount:n(p.amount)})):[];
- const rowH=54, h=1200+detailRows.length*rowH+payRows.length*rowH+(supplier?240:300)+(!supplier?70:0);
- const c=document.createElement('canvas');c.width=1080;c.height=h;
- const ctx=c.getContext('2d');if(!ctx)throw Error('This device cannot render invoice images');
- const green='#07562b',ink='#153a25',muted='#557061',line='#dae9df',light='#f5faf6',red='#b92836';
- ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);
- const rect=(x,y,w,height,color)=>{ctx.fillStyle=color;ctx.fillRect(x,y,w,height)};
- const round=(x,y,w,height,color,r=16)=>{ctx.fillStyle=color;ctx.beginPath();ctx.roundRect(x,y,w,height,r);ctx.fill()};
- const eng=(v,x,y,size=26,color=ink,bold=false,align='left',maxWidth=960)=>{ctx.direction='ltr';ctx.fillStyle=color;ctx.font=`${bold?'700':'400'} ${size}px system-ui,Arial,sans-serif`;ctx.textAlign=align;ctx.fillText(String(v??''),x,y,maxWidth);ctx.textAlign='left'};
- const ur=(v,x,y,size=28,color=ink,bold=true,maxWidth=960)=>{ctx.direction='rtl';ctx.fillStyle=color;ctx.font=`${bold?'700':'500'} ${size}px 'Noto Naskh Arabic','Noto Nastaliq Urdu','Segoe UI',sans-serif`;ctx.textAlign='right';ctx.fillText(String(v??''),x,y,maxWidth);ctx.direction='ltr';ctx.textAlign='left'};
- const rule=y=>rect(40,y,1000,2,line);
- round(18,18,1044,h-36,green,24);round(24,24,1032,h-48,'#fff',20);round(40,40,1000,158,light,20);
- try{const logo=new Image();logo.src='logo.png';await logo.decode();ctx.drawImage(logo,60,58,128,128)}catch(e){}
- eng('PUNJAB DAIRY',210,112,47,green,true,'left',500);eng('FRESH & PURE',211,155,24,muted,true);ur('پنجاب ڈیری',1000,113,58,green,true,380);
- rule(217);ur(supplier?'سپلائر کی ادائیگی رسید':'کسٹمر بل',996,282,39,green,true,930);
- eng(supplier?'SUPPLIER PURCHASE & PAYMENT RECEIPT':'CUSTOMER MILK INVOICE',52,317,20,muted,true);
- round(42,340,996,162,light,18);
- ur(supplier?'سپلائر کا نام':'کسٹمر کا نام',987,382,25,green,true,260);
- eng(info.customer?.name||'—',72,434,29,ink,true,'left',850);
- // Dates are on their own dedicated line, not in the Urdu heading area.
- eng('FROM',70,471,18,muted,true);eng(dateOnly(info.from),160,471,25,ink,true);
- eng('TO',578,471,18,muted,true);eng(dateOnly(info.to),642,471,25,ink,true);
- let y=548;
- round(42,y,996,58,green,12);ur('تفصیل',990,y+38,25,'#fff');ur('مقدار',695,y+38,25,'#fff');ur('ریٹ',455,y+38,25,'#fff');ur('رقم (روپے)',232,y+38,25,'#fff');y+=82;
- for(let i=0;i<products.length;i++){
-  const item=products[i],rate=item.quantity>0?money(item.amount/item.quantity):'—';
-  if(i%2===0)round(48,y-35,984,64,light,9);
-  ur(item.label,992,y,27,ink,true,260);eng(item.quantity.toFixed(2)+' '+item.unit,660,y,24,ink,true,'center',190);eng(rate,450,y,23,ink,false,'center',190);eng(money(item.amount),215,y,24,ink,true,'center',230);y+=72;
- }
- y+=35;rule(y);y+=46;
- const sum=(label,value,filled=false)=>{if(filled)round(48,y-35,984,65,green,12);ur(label,990,y+5,27,filled?'#fff':ink,true,570);eng(money(value),260,y+4,30,filled?'#fff':green,true,'right',255);y+=72};
- // Previous balance is included in the math even when its row is hidden, as requested.
- if(n(info.adjustment))sum('پچھلا بقایا',info.before||0);
- sum('بل',info.bill||0);
- if(n(info.adjustment))sum('اضافی بقایا',info.adjustment);
- sum(supplier?'باقی قابلِ ادائیگی':'کل واجب الادا رقم',info.balance||0,true);
- if(supplier){
-   y+=18;
-   round(48,y,984,92,light,15);
-   ur('ادا شدہ رقم',986,y+42,28,green,true);
-   eng(money(info.paid),260,y+42,30,green,true,'right');
-   ur(info.balance<=0&&n(info.paid)>0?'مکمل ادا شدہ':n(info.paid)>0?'جزوی ادائیگی':'ادائیگی باقی ہے',986,y+80,23,green,true);
-   y+=115;
- }
- const detailTable=(title,rows,withQty)=>{
-  if(!rows.length)return;
-  round(48,y,984,53,green,12);ur(title,990,y+35,27,'#fff');y+=71;
-  for(let i=0;i<rows.length;i++){const r=rows[i];if(i%2===0)round(48,y-27,984,49,light,8);
-    eng(r.date,80,y,22,muted,true);if(withQty)eng(r.qty,560,y,22,ink,true,'center');eng(money(r.amount),970,y,24,green,true,'right');y+=54;
-  }y+=10;
+ const supplier=info.type==='supplier', detailed=info.mode==='details'||info.mode==='receipt';
+ const entries=info.entries||[], paymentRows=info.payments||[];
+ const items=supplier?[{label:'دودھ',quantity:entries.reduce((a,e)=>a+n(e.cowQty)+n(e.buffaloQty),0),amount:total(entries),unit:'لیٹر'}]:activeBillItems(entries,'customer');
+ const tableRows=detailed?entries:[];
+ const showPayments=supplier&&info.mode==='receipt';
+ // All sections are positioned from their content; no fixed section can overlap another.
+ const itemH=items.length?items.length*76:66;
+ const summaryH=(2+(n(info.adjustment)?2:0)+(supplier?1:0))*77;
+ const detailBlock=tableRows.length?148+tableRows.length*65+14:0;
+ const paymentBlock=showPayments?148+Math.max(1,paymentRows.length)*56+20:0;
+ const contentBottom=554+148+(items.length?itemH:66)+19+44+summaryH+12+(supplier?105:0)+detailBlock+paymentBlock+(supplier?0:235);
+ const height=Math.max(1320,contentBottom+150);
+ const c=document.createElement('canvas');c.width=1080;c.height=height;
+ const ctx=c.getContext('2d');if(!ctx)throw Error('Cannot render invoice on this device');
+ const green='#086034',ink='#153526',grey='#586c60',line='#d5e8da',lite='#f5faf6',white='#fff',red='#bb3143';
+ const box=(x,y,w,h,color)=>{ctx.fillStyle=color;ctx.fillRect(x,y,w,h)};
+ const round=(x,y,w,h,fill,r=14)=>{ctx.fillStyle=fill;ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fill()};
+ const en=(v,x,y,size=25,color=ink,bold=false,align='left',mw=980)=>{ctx.direction='ltr';ctx.textAlign=align;ctx.fillStyle=color;ctx.font=`${bold?'700':'400'} ${size}px system-ui,Arial,sans-serif`;ctx.fillText(String(v??''),x,y,mw);ctx.textAlign='left'};
+ const ur=(v,x,y,size=27,color=ink,bold=true,mw=940)=>{ctx.direction='rtl';ctx.textAlign='right';ctx.fillStyle=color;ctx.font=`${bold?'700':'500'} ${size}px 'Noto Naskh Arabic','Noto Nastaliq Urdu',sans-serif`;ctx.fillText(String(v??''),x,y,mw);ctx.direction='ltr';ctx.textAlign='left'};
+ const rule=y=>box(42,y,996,2,line);
+ const dateText=d=>dateOnly(d)||'—';
+ box(0,0,1080,height,'#fff');round(12,12,1056,height-24,green,20);round(19,19,1042,height-38,'#fff',18);
+ round(38,38,1004,170,lite,18);
+ try{const logo=new Image();logo.src='logo.png';await logo.decode();ctx.drawImage(logo,55,53,143,143)}catch(e){}
+ en('PUNJAB DAIRY',222,108,48,green,true,'left',490);en('FRESH & PURE',224,153,24,grey,true);
+ ur('پنجاب ڈیری',1005,110,54,green,true,365);
+ rule(231);
+ ur(supplier?'سپلائر ادائیگی رسید':'کسٹمر کا بل',1005,294,40,green,true,900);
+ en(supplier?'SUPPLIER SETTLEMENT':'CUSTOMER INVOICE',54,332,22,grey,true);
+ round(40,355,1000,165,lite,16);
+ ur(supplier?'سپلائر کا نام':'کسٹمر کا نام',995,392,24,green,true,220);
+ en(info.customer?.name||'—',68,439,28,ink,true,'left',900);
+ // Dates in their own row with fixed column widths.
+ en('FROM',68,486,19,grey,true);en(dateText(info.from),154,486,26,ink,true,'left',250);
+ en('TO',590,486,19,grey,true);en(dateText(info.to),652,486,26,red,true,'left',300);
+ let y=554;
+ const sectionHeader=(head,columns)=>{
+   round(45,y,990,62,green,12);
+   ur(head,1000,y+40,25,white,true,820);
+   y+=77;
+   if(columns){round(46,y,988,60,'#e7f3ea',9);columns.forEach(col=>ur(col[0],col[1],y+39,23,green,true,col[2]||200));y+=71;}
  };
- if(detailRows.length)detailTable(supplier?'تاریخ وار دودھ کی خریداری':'تاریخ وار بل کی تفصیل',detailRows,true);
- if(payRows.length)detailTable('ادائیگی کی تفصیل',payRows,false);
- if(!supplier){
-  round(48,y+4,984,215,light,16);ur('ادائیگی کی معلومات',992,y+44,26,green,true);
-  eng('EASYPAISA',76,y+91,26,green,true);eng('03239119837',76,y+130,28,ink,true);eng('Ali Abbas',76,y+163,23,muted);
-  eng('HBL BANK',574,y+91,26,'#169fad',true);eng('13537902119103',574,y+130,28,ink,true);eng('Ali Abbas',574,y+163,23,muted);
-  y+=240;
+ sectionHeader('دودھ اور دہی کی تفصیل', [['اشیاء',994,200],['مقدار',755,170],['ریٹ',505,135],['رقم',245,170]]);
+ if(!items.length){ur('اس مدت میں کوئی خریداری نہیں ہوئی',992,y+36,23,grey,false);y+=66;}
+ for(let i=0;i<items.length;i++){
+   const r=items[i];if(i%2===0)round(46,y,988,66,lite,8);
+   ur(r.label,994,y+42,25,ink,true,210);
+   let q=r.quantity>0?r.quantity.toFixed(2)+' '+r.unit:(r.moneyOnly?'روپے':'0');
+   en(q,720,y+42,23,ink,true,'center',170);
+   const rate=r.moneyOnly?'مختلف':r.quantity?money(r.amount/r.quantity):'—';
+   if(r.moneyOnly)ur(rate,505,y+42,21,grey,false,140);else en(rate,510,y+42,22,grey,false,'center',170);
+   en(money(r.amount),246,y+42,24,green,true,'center',195);y+=76;
  }
- // Give bottom space for Urdu descenders instead of drawing text against the border.
- round(42,h-95,996,48,green,9);eng('Punjab Dairy • Fresh & Pure',540,h-63,22,'#fff',true,'center');
+ y+=19;rule(y);y+=42;
+ const summary=(label,value,highlight=false)=>{
+   if(highlight)round(47,y-32,988,69,green,12);
+   ur(label,994,y+7,27,highlight?white:ink,true,640);
+   en(money(value),270,y+5,30,highlight?white:green,true,'right',250);y+=77;
+ };
+ if(n(info.adjustment)){summary('پچھلا بقایا',info.before||0);summary('اضافی بقایا',info.adjustment||0);}
+ summary('بل',info.bill||0);
+ if(supplier){summary('ادا شدہ رقم',-(info.paid||0));}
+ summary(supplier?'باقی قابلِ ادائیگی':'کل قابلِ ادا رقم',info.balance||0,true);
+ y+=12;
+ if(supplier){
+   const paid=Number(info.paid)>0;
+   const status=paid?(Number(info.balance)<=0?'مکمل ادائیگی':'جزوی ادائیگی'):'ابھی ادائیگی نہیں ہوئی';
+   round(47,y,988,70,paid?'#e3f4e9':lite,12);ur(status,992,y+46,31,paid?green:grey,true);
+   y+=105;
+ }
+ if(tableRows.length){
+   // Detailed columns include all relevant products and preserve per-item PKR charges.
+   sectionHeader(supplier?'تاریخ وار دودھ خریداری':'تاریخ وار دودھ اور دہی کی تفصیل',supplier?[['تاریخ',990,200],['دودھ (لیٹر)',690,240],['رقم',240,200]]:[['تاریخ',998,150],['گائے',792,150],['بھینس',600,140],['دہی',415,120],['کل رقم',230,160]]);
+   tableRows.forEach((e,i)=>{
+     if(i%2===0)round(47,y,986,57,lite,8);
+     en(dateText(e.date),1007,y+39,21,ink,true,'right',175);
+     if(supplier){en((n(e.cowQty)+n(e.buffaloQty)).toFixed(2)+' L',685,y+39,22,ink,true,'right',180);en(money(amt(e)),238,y+39,22,green,true,'right',230);}
+     else{
+       const val=k=>e[k+'Mode']==='pkr'?money(e[k+'Pkr']):n(e[k+'Qty']).toFixed(2)+(k==='yogurt'?' kg':' L');
+       en(val('cow'),791,y+39,20,ink,false,'right',155);
+       en(val('buffalo'),592,y+39,20,ink,false,'right',155);
+       en(val('yogurt'),412,y+39,20,ink,false,'right',142);
+       en(money(amt(e)),231,y+39,21,green,true,'right',160);
+     }
+     y+=65;
+   });y+=14;
+ }
+ if(showPayments){
+   sectionHeader('سپلائر کو ادا کی گئی رقوم', [['تاریخ',990,200],['مدت',680,270],['رقم',240,200]]);
+   if(paymentRows.length){paymentRows.forEach((p,i)=>{
+     if(i%2===0)round(47,y,986,49,lite,8);
+     en(dateText(p.date),1007,y+34,21,ink,true,'right',170);
+     en(paymentCoverage(p).join(' to '),675,y+34,19,ink,false,'right',325);
+     en(money(p.amount),237,y+34,22,green,true,'right',175);y+=56;
+   });}else{ur('کوئی ادائیگی ریکارڈ نہیں ہوئی',994,y+34,22,grey,false);y+=56;}
+   y+=20;
+ }
+ if(!supplier){
+   round(46,y,988,210,lite,16);ur('ادائیگی کی تفصیل',998,y+42,26,green,true);
+   en('EASYPAISA',75,y+91,25,green,true);en('03239119837',75,y+134,29,ink,true);en('Ali Abbas',75,y+173,23,grey);
+   en('HBL BANK',555,y+91,25,'#168ca4',true);en('13537902119103',555,y+134,29,ink,true);en('Ali Abbas',555,y+173,23,grey);
+   y+=235;
+ }
+ // Footer is at the bottom, after all content, with at least 50px of breathing room.
+ round(44,height-95,992,50,green,9);en('Punjab Dairy • Fresh & Pure',540,height-61,22,white,true,'center');
  return c;
 }
+
 function pngBytes(canvas){return canvas.toDataURL('image/png').split(',')[1]}
 function jpegPDF(canvas){
  // Use multiple A4 pages for long monthly statements, keeping numbers readable.
