@@ -30,6 +30,8 @@ const activeBillItems=(entries,type)=>{
  const types=type==='supplier'?['cow','buffalo']:['cow','buffalo','yogurt'];
  return types.map(key=>{const amount=entries.reduce((a,e)=>a+itemCharge(e,key),0),quantity=entries.reduce((a,e)=>a+n(e[key+'Qty']),0),moneyOnly=entries.some(e=>e[key+'Mode']==='pkr'&&n(e[key+'Pkr'])>0);return {key,label:{cow:'گائے کا دودھ',buffalo:'بھینس کا دودھ',yogurt:'دہی'}[key],quantity,amount,moneyOnly,unit:key==='yogurt'?'کلو':'لیٹر'};}).filter(x=>x.amount>0||x.quantity>0)
 };
+const activeDetailKeys=entries=>['cow','buffalo','yogurt'].filter(key=>entries.some(e=>itemCharge(e,key)>0||n(e[key+'Qty'])>0));
+const detailValueText=(e,key)=>{ if(e[key+'Mode']==='pkr'&&n(e[key+'Pkr'])>0) return money(e[key+'Pkr']); if(n(e[key+'Qty'])>0) return n(e[key+'Qty']).toFixed(2)+(key==='yogurt'?' kg':' L'); return '--'; };
 const customerBalance=id=>total(list('entries').filter(e=>e.type==='delivery'&&e.partyId===id))-totalPayments('customer',id);
 const supplierBalance=id=>total(list('entries').filter(e=>e.type==='purchase'&&e.partyId===id))-totalPayments('supplier',id);
 const within=(d,a,b)=>dateOnly(d)>=a&&dateOnly(d)<=b;
@@ -204,7 +206,7 @@ function generateInvoice(){let val=($('#invoiceParty')||$('[name="invoiceParty"]
  let paymentBox=type==='customer'?`<section class="invoice-payment-box"><h3>Payment details • ادائیگی کی تفصیلات</h3><div><b>Easypaisa</b><span>03239119837 · Ali Abbas</span></div><div><b>HBL Bank</b><span>13537902119103 · Ali Abbas</span></div></section>`:'';
  let supplierStamp=type==='supplier'&&paid>0?`<div class="invoice-stamp">${balance<=0?'مکمل ادا شدہ / PAID':'جزوی ادائیگی / PART PAID'}</div>`:'';
  let supplierDailyRows=type==='supplier'?`<div class="invoice-table-wrap"><h3 lang="ur" dir="rtl">روزانہ دودھ کی خریداری</h3><table class="invoice-products" dir="rtl"><thead><tr><th>تاریخ</th><th>دودھ (لیٹر)</th><th>فی لیٹر (اوسط)</th><th>کل رقم</th></tr></thead><tbody>${entries.map(e=>{let q=n(e.cowQty)+n(e.buffaloQty);return `<tr><td>${esc(dateOnly(e.date))}</td><td>${q.toFixed(2)}</td><td>${q?money(amt(e)/q):'—'}</td><td>${money(amt(e))}</td></tr>`}).join('')||'<tr><td colspan="4">کوئی خریداری نہیں</td></tr>'}</tbody></table></div>`:'';
- let invoice=`<article class="urdu-invoice ${type==='customer'?'compact-customer':''}" id="printinvoice">${supplierStamp}<header class="invoice-head"><img src="${invoiceLogo}" alt="Punjab Dairy"><div><h2 lang="ur" dir="rtl">پنجاب ڈیری</h2><b>PUNJAB DAIRY • FRESH & PURE</b><p lang="ur" dir="rtl">خالص دودھ، صحت مند زندگی</p></div></header><div class="invoice-greeting" lang="ur" dir="rtl">${type==='customer'?'السلام علیکم! ہمارے بل کی تفصیلات ملاحظہ فرمائیں۔':'السلام علیکم! یہ سپلائر ادائیگی رسید / اسٹیٹمنٹ ہے۔'}</div><div class="invoice-party"><div><small lang="ur">${type==='customer'?'کسٹمر کا نام':'سپلائر کا نام'}</small><strong>${esc(p.name)}</strong><span>${esc(p.address||'')}</span></div><div dir="rtl"><small>بل کی تفصیلات</small><strong>${esc(from)} تا ${esc(to)}</strong><span>${invoiceHead}</span></div></div><div class="invoice-table-wrap"><table class="invoice-products" dir="rtl"><thead><tr><th>تفصیل</th><th>مقدار</th><th>فی لیٹر / کلو</th><th>کل رقم</th></tr></thead><tbody>${productRows}</tbody></table></div>${mode!=='bill'?supplierDailyRows:''}${mode==='details'&&type==='customer'?`<div class="invoice-table-wrap"><h3>تفصیلی روزانہ ریکارڈ</h3><table class="invoice-products" dir="rtl"><thead><tr><th>تاریخ</th><th>گائے (لیٹر/روپے)</th><th>بھینس (لیٹر/روپے)</th><th>دہی (کلو/روپے)</th><th>کل رقم</th></tr></thead><tbody>${entries.map(e=>`<tr><td>${esc(dateOnly(e.date))}</td><td>${e.cowMode==='pkr'?money(e.cowPkr):n(e.cowQty).toFixed(2)+' L'}</td><td>${e.buffaloMode==='pkr'?money(e.buffaloPkr):n(e.buffaloQty).toFixed(2)+' L'}</td><td>${e.yogurtMode==='pkr'?money(e.yogurtPkr):n(e.yogurtQty).toFixed(2)+' kg'}</td><td>${money(amt(e))}</td></tr>`).join('')}</tbody></table><h3>ادائیگیوں کی تفصیل</h3><table class="invoice-products"><tbody>${payments.map(x=>`<tr><td>${esc(dateOnly(x.date))} · ${esc(paymentMonth(x))}</td><td>${money(x.amount)}</td></tr>`).join('')||'<tr><td colspan="2">No payments in this period</td></tr>'}</tbody></table></div>`:''}<div class="invoice-summary" dir="rtl">${adjustment?`<div><span>پچھلا بقایا</span><b>${money(before)}</b></div>`:''}${adjustment?`<div><span>اضافی سابقہ بقایا</span><b>${money(adjustment)}</b></div>`:''}<div><span>بل</span><b>${money(bill)}</b></div><div class="invoice-due"><span>${type==='customer'?'کل واجب الادا رقم':'بقیہ قابلِ ادائیگی'}</span><strong>${money(balance)}</strong></div></div>${type==='supplier'&&mode!=='bill'?`<div class="invoice-summary" dir="rtl"><div><span>ادا شدہ رقم</span><b>${money(paid)}</b></div>${mode==='receipt'?payments.map(x=>`<div><span>${esc(dateOnly(x.date))}</span><b>${money(x.amount)}</b></div>`).join(''):''}</div>`:''}${paymentBox}<div class="invoice-footer" lang="ur" dir="rtl">شکریہ! پنجاب ڈیری • Fresh & Pure</div><p class="invoice-small">Generated ${esc(today())} • ${type==='customer'?'Customer invoice':'Supplier payment receipt'} • Amounts in PKR.</p></article>`;
+ let invoice=`<article class="urdu-invoice ${type==='customer'?'compact-customer':''}" id="printinvoice">${supplierStamp}<header class="invoice-head"><img src="${invoiceLogo}" alt="Punjab Dairy"><div><h2 lang="ur" dir="rtl">پنجاب ڈیری</h2><b>PUNJAB DAIRY • FRESH & PURE</b><p lang="ur" dir="rtl">خالص دودھ، صحت مند زندگی</p></div></header><div class="invoice-greeting" lang="ur" dir="rtl">${type==='customer'?'السلام علیکم! ہمارے بل کی تفصیلات ملاحظہ فرمائیں۔':'السلام علیکم! یہ سپلائر ادائیگی رسید / اسٹیٹمنٹ ہے۔'}</div><div class="invoice-party"><div><small lang="ur">${type==='customer'?'کسٹمر کا نام':'سپلائر کا نام'}</small><strong>${esc(p.name)}</strong><span>${esc(p.address||'')}</span></div><div dir="rtl"><small>بل کی تفصیلات</small><strong>${esc(from)} تا ${esc(to)}</strong><span>${invoiceHead}</span></div></div><div class="invoice-table-wrap"><table class="invoice-products" dir="rtl"><thead><tr><th>تفصیل</th><th>مقدار</th><th>فی لیٹر / کلو</th><th>کل رقم</th></tr></thead><tbody>${productRows}</tbody></table></div>${mode!=='bill'?supplierDailyRows:''}${mode==='details'&&type==='customer'?(()=>{let detailCols=activeDetailKeys(entries), labels={cow:'گائے (لیٹر/روپے)',buffalo:'بھینس (لیٹر/روپے)',yogurt:'دہی (کلو/روپے)'}; return `<div class="invoice-table-wrap"><h3>تفصیلی روزانہ ریکارڈ</h3><table class="invoice-products" dir="rtl"><thead><tr><th>تاریخ</th>${detailCols.map(k=>`<th>${labels[k]}</th>`).join('')}<th>کل رقم</th></tr></thead><tbody>${entries.map(e=>`<tr><td>${esc(dateOnly(e.date))}</td>${detailCols.map(k=>`<td>${esc(detailValueText(e,k))}</td>`).join('')}<td>${money(amt(e))}</td></tr>`).join('')}</tbody></table><h3>ادائیگیوں کی تفصیل</h3><table class="invoice-products"><tbody>${payments.map(x=>`<tr><td>${esc(dateOnly(x.date))} · ${esc(paymentMonth(x))}</td><td>${money(x.amount)}</td></tr>`).join('')||'<tr><td colspan="2">No payments in this period</td></tr>'}</tbody></table></div>`})():''}<div class="invoice-summary" dir="rtl">${adjustment?`<div><span>پچھلا بقایا</span><b>${money(before)}</b></div>`:''}${adjustment?`<div><span>اضافی سابقہ بقایا</span><b>${money(adjustment)}</b></div>`:''}<div><span>بل</span><b>${money(bill)}</b></div><div class="invoice-due"><span>${type==='customer'?'کل واجب الادا رقم':'بقیہ قابلِ ادائیگی'}</span><strong>${money(balance)}</strong></div></div>${type==='supplier'&&mode!=='bill'?`<div class="invoice-summary" dir="rtl"><div><span>ادا شدہ رقم</span><b>${money(paid)}</b></div>${mode==='receipt'?payments.map(x=>`<div><span>${esc(dateOnly(x.date))}</span><b>${money(x.amount)}</b></div>`).join(''):''}</div>`:''}${paymentBox}<div class="invoice-footer" lang="ur" dir="rtl">شکریہ! پنجاب ڈیری • Fresh & Pure</div><p class="invoice-small">Generated ${esc(today())} • ${type==='customer'?'Customer invoice':'Supplier payment receipt'} • Amounts in PKR.</p></article>`;
  $('#invoicearea').innerHTML=invoice+`<div class="actions no-print" style="margin-top:14px">${button('Download / share PNG','share-invoice')}${button('Download / share PDF','print-invoice')}${button('Export statement CSV','invoice-csv')}</div>`;activeInvoice={type,id,mode,from,to,entries,payments,balance,bill,paid,before,adjustment,customer:p,html:invoice}}
 
 function profile(){let c=find('customers',session.customerId);layout(`${title('My profile')}<div class="panel"><h3>${esc(c?.name)}</h3><p>Phone: ${esc(c?.phone)}<br>Address: ${esc(c?.address)}<br>Registered: ${esc(c?.registered)}<br>Cow rate: ${money(c?.cowRate)} / L<br>Buffalo rate: ${money(c?.buffaloRate)} / L<br>Yogurt rate: ${money(c?.yogurtRate)} / kg</p><p class="muted">To update your personal details or reset your password, contact Punjab Dairy admin.</p></div>`)}
@@ -260,6 +262,11 @@ async function invoiceCanvas(info){
  const items=supplier?[{label:'دودھ',quantity:entries.reduce((a,e)=>a+n(e.cowQty)+n(e.buffaloQty),0),amount:total(entries),unit:'لیٹر'}]:activeBillItems(entries,'customer');
  const tableRows=detailed?entries:[];
  const showPayments=supplier&&info.mode==='receipt';
+ const customerDetailCols=supplier?[]:['cow','buffalo','yogurt'].filter(key=>entries.some(e=>itemCharge(e,key)>0||n(e[key+'Qty'])>0));
+ const detailCell=(e,key)=>{
+   if(e[key+'Mode']==='pkr') return n(e[key+'Pkr'])>0 ? money(e[key+'Pkr']) : '--';
+   return n(e[key+'Qty'])>0 ? n(e[key+'Qty']).toFixed(2)+(key==='yogurt'?' kg':' L') : '--';
+ };
  // All sections are positioned from their content; no fixed section can overlap another.
  const itemH=items.length?items.length*76:66;
  const summaryH=(2+(n(info.adjustment)?2:0)+(supplier?1:0))*77;
@@ -327,16 +334,29 @@ async function invoiceCanvas(info){
  }
  if(tableRows.length){
    // Detailed columns include all relevant products and preserve per-item PKR charges.
-   sectionHeader(supplier?'تاریخ وار دودھ خریداری':'تاریخ وار دودھ اور دہی کی تفصیل',supplier?[['تاریخ',990,200],['دودھ (لیٹر)',690,240],['رقم',240,200]]:[['تاریخ',998,150],['گائے',792,150],['بھینس',600,140],['دہی',415,120],['کل رقم',230,160]]);
+   sectionHeader(
+     supplier?'تاریخ وار دودھ خریداری':'تاریخ وار دودھ اور دہی کی تفصیل',
+     supplier
+       ? [['تاریخ',990,200],['دودھ (لیٹر)',690,240],['رقم',240,200]]
+       : (()=>{
+           const cols=[['تاریخ',998,150]];
+           if(customerDetailCols.includes('cow')) cols.push(['گائے',792,150]);
+           if(customerDetailCols.includes('buffalo')) cols.push(['بھینس',600,140]);
+           if(customerDetailCols.includes('yogurt')) cols.push(['دہی',415,120]);
+           cols.push(['کل رقم',230,160]);
+           return cols;
+         })()
+   );
    tableRows.forEach((e,i)=>{
      if(i%2===0)round(47,y,986,57,lite,8);
      en(dateText(e.date),1007,y+39,21,ink,true,'right',175);
-     if(supplier){en((n(e.cowQty)+n(e.buffaloQty)).toFixed(2)+' L',685,y+39,22,ink,true,'right',180);en(money(amt(e)),238,y+39,22,green,true,'right',230);}
-     else{
-       const val=k=>e[k+'Mode']==='pkr'?money(e[k+'Pkr']):n(e[k+'Qty']).toFixed(2)+(k==='yogurt'?' kg':' L');
-       en(val('cow'),791,y+39,20,ink,false,'right',155);
-       en(val('buffalo'),592,y+39,20,ink,false,'right',155);
-       en(val('yogurt'),412,y+39,20,ink,false,'right',142);
+     if(supplier){
+       en((n(e.cowQty)+n(e.buffaloQty)).toFixed(2)+' L',685,y+39,22,ink,true,'right',180);
+       en(money(amt(e)),238,y+39,22,green,true,'right',230);
+     } else {
+       if(customerDetailCols.includes('cow')) en(detailCell(e,'cow'),791,y+39,20,ink,false,'right',155);
+       if(customerDetailCols.includes('buffalo')) en(detailCell(e,'buffalo'),592,y+39,20,ink,false,'right',155);
+       if(customerDetailCols.includes('yogurt')) en(detailCell(e,'yogurt'),412,y+39,20,ink,false,'right',142);
        en(money(amt(e)),231,y+39,21,green,true,'right',160);
      }
      y+=65;
